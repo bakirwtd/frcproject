@@ -100,6 +100,17 @@
       cursor: not-allowed;
     }
 
+    .danger-btn {
+      background: var(--err-bg);
+      color: #f4d2d0;
+      border-color: var(--err-stroke);
+    }
+
+    .danger-btn:hover:not(:disabled) {
+      border-color: #f4d2d0;
+      background: #3d1917;
+    }
+
     .panel {
       background: var(--surface);
       border: 1.5px solid var(--stroke);
@@ -304,11 +315,26 @@
       gap: 8px;
       margin-bottom: 14px;
       flex-wrap: wrap;
+      align-items: stretch;
     }
 
-    .toolbar input {
+    .toolbar input[type="text"] {
       flex: 1;
       min-width: 160px;
+    }
+
+    .seed-group {
+      display: flex;
+      gap: 4px;
+      align-items: stretch;
+    }
+
+    .toolbar input.seed-count-input {
+      width: 68px;
+      flex: 0 0 68px;
+      padding: 6px 8px;
+      font-size: 0.85rem;
+      text-align: center;
     }
 
     .table-wrap {
@@ -595,7 +621,13 @@
             data-i18n-placeholder="filterPlaceholder" />
           <button type="button" class="nav-btn refresh-trigger" data-i18n="refresh">Refresh</button>
           <button type="button" class="nav-btn" id="csvBtn" data-i18n="exportCsv">Export CSV</button>
-          <button type="button" class="nav-btn seed-trigger" data-i18n="seedTestBtn">Seed 30 Test Teams</button>
+          <div class="seed-group">
+            <input type="number" class="seed-count-input" value="30" min="1" max="500"
+              aria-label="Number of test teams to seed" />
+            <button type="button" class="nav-btn seed-trigger">Seed 30 Test Teams</button>
+          </div>
+          <button type="button" class="nav-btn danger-btn delete-all-trigger hidden" data-i18n="deleteAll">Delete
+            All</button>
         </div>
 
         <div class="table-wrap">
@@ -627,7 +659,13 @@
 
         <div class="toolbar">
           <button type="button" class="nav-btn refresh-trigger" data-i18n="refresh">Refresh</button>
-          <button type="button" class="nav-btn seed-trigger" data-i18n="seedTestBtn">Seed 30 Test Teams</button>
+          <div class="seed-group">
+            <input type="number" class="seed-count-input" value="30" min="1" max="500"
+              aria-label="Number of test teams to seed" />
+            <button type="button" class="nav-btn seed-trigger">Seed 30 Test Teams</button>
+          </div>
+          <button type="button" class="nav-btn danger-btn delete-all-trigger hidden" data-i18n="deleteAll">Delete
+            All</button>
         </div>
 
         <div id="analyticsEmpty" class="hidden" style="color:var(--muted); padding:12px 0;" data-i18n="noAnalyticsData">
@@ -705,6 +743,10 @@
     const SUPABASE_KEY = "sb_publishable_l5LBLPal6EOfObUxkpYL-w_jUwrAMff";
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
+    // Replace with the single Supabase Auth user UUID (or check app_metadata.role) allowed to delete all rows.
+    // Leave empty ("") to keep the button hidden until configured.
+    const ALLOWED_DELETE_USER_ID = "c0839f42-f31c-4ec9-a0fc-394896538c2e";
+
     const PROBLEM_KEYS = [
       "broke",
       "slow_speed",
@@ -758,8 +800,11 @@
         filterPlaceholder: "Filter by team # (e.g. 254)...",
         refresh: "Refresh",
         exportCsv: "Export CSV",
-        seedTestBtn: "Seed 30 Test Teams",
-        seedingTestBtn: "Seeding 30 Teams...",
+        deleteAll: "Delete All",
+        deletingAll: "Deleting...",
+        confirmDeleteAll: (count) => `Delete all ${count} scouting entries? This cannot be undone.`,
+        seedTestBtn: (n) => `Seed ${n} Test Team${n === 1 ? "" : "s"}`,
+        seedingTestBtn: (n) => `Seeding ${n} Team${n === 1 ? "" : "s"}...`,
         thTeam: "Team",
         thMatch: "Match",
         thAuto: "Auto",
@@ -834,8 +879,11 @@
         filterPlaceholder: "ابحث برقم الفريق (مثال: 254)...",
         refresh: "تحديث",
         exportCsv: "تصدير CSV",
-        seedTestBtn: "إضافة 30 فريق تجريبي",
-        seedingTestBtn: "جارٍ إضافة 30 فريق...",
+        deleteAll: "حذف الكل",
+        deletingAll: "جارٍ الحذف...",
+        confirmDeleteAll: (count) => `هل تريد حذف جميع السجلات (${count})؟ لا يمكن التراجع عن هذا الإجراء.`,
+        seedTestBtn: (n) => `إضافة ${n} فريق تجريبي`,
+        seedingTestBtn: (n) => `جارٍ إضافة ${n} فريق...`,
         thTeam: "الفريق",
         thMatch: "المباراة",
         thAuto: "ذاتي",
@@ -881,13 +929,68 @@
 
     let currentLang = localStorage.getItem("frc_lang") || "en";
     let activeTab = "scout"; // "scout" | "data" | "analytics"
+    let canDeleteAll = false;
     const languageBtn = document.getElementById("languageBtn");
+    const seedCountInputs = document.querySelectorAll(".seed-count-input");
+    const seedButtons = document.querySelectorAll(".seed-trigger");
+    const deleteAllButtons = document.querySelectorAll(".delete-all-trigger");
 
     function t(key, ...args) {
       const dict = translations[currentLang] || translations.en;
       const val = dict[key] ?? translations.en[key];
       return typeof val === "function" ? val(...args) : val;
     }
+
+    function isAuthorizedAdmin(user) {
+      if (!user) return false;
+      const matchesId = ALLOWED_DELETE_USER_ID && user.id === ALLOWED_DELETE_USER_ID;
+      const hasAdminRole = user.app_metadata && user.app_metadata.role === "strategy_admin";
+      return Boolean(matchesId || hasAdminRole);
+    }
+
+    function updateDeleteAllVisibility() {
+      deleteAllButtons.forEach((btn) => {
+        btn.classList.toggle("hidden", !canDeleteAll);
+        if (!btn.dataset.busy) {
+          btn.textContent = t("deleteAll");
+        }
+      });
+    }
+
+    function getSeedCount() {
+      const raw = parseInt(seedCountInputs[0]?.value, 10);
+      if (isNaN(raw) || raw < 1) return 1;
+      return Math.min(raw, 500);
+    }
+
+    function syncSeedControls(newVal) {
+      const count = newVal !== undefined ? newVal : getSeedCount();
+      seedCountInputs.forEach((inp) => {
+        if (newVal !== undefined) inp.value = count;
+      });
+      seedButtons.forEach((btn) => {
+        if (!btn.disabled) {
+          btn.textContent = t("seedTestBtn", count);
+        }
+      });
+    }
+
+    seedCountInputs.forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const val = parseInt(inp.value, 10);
+        const validCount = isNaN(val) || val < 1 ? 1 : Math.min(val, 500);
+        seedCountInputs.forEach((other) => {
+          if (other !== inp) other.value = inp.value;
+        });
+        seedButtons.forEach((btn) => {
+          if (!btn.disabled) btn.textContent = t("seedTestBtn", validCount);
+        });
+      });
+
+      inp.addEventListener("blur", () => {
+        syncSeedControls(getSeedCount());
+      });
+    });
 
     function applyLanguage(lang) {
       currentLang = lang === "ar" ? "ar" : "en";
@@ -910,6 +1013,9 @@
         const val = t(key);
         if (typeof val === "string") el.placeholder = val;
       });
+
+      syncSeedControls();
+      updateDeleteAllVisibility();
 
       if (!tableSection.classList.contains("hidden")) {
         renderTable();
@@ -1058,6 +1164,8 @@
     async function checkSession() {
       const { data } = await db.auth.getSession();
       if (data.session) {
+        canDeleteAll = isAuthorizedAdmin(data.session.user);
+        updateDeleteAllVisibility();
         authGate.classList.add("hidden");
         if (activeTab === "analytics") {
           tableSection.classList.add("hidden");
@@ -1068,6 +1176,8 @@
         }
         await loadRows();
       } else {
+        canDeleteAll = false;
+        updateDeleteAllVisibility();
         authGate.classList.remove("hidden");
         tableSection.classList.add("hidden");
         analyticsSection.classList.add("hidden");
@@ -1098,11 +1208,45 @@
     document.querySelectorAll(".logout-trigger").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await db.auth.signOut();
+        canDeleteAll = false;
+        updateDeleteAllVisibility();
         cachedRows = [];
         tableBody.innerHTML = "";
         destroyCharts();
         await checkSession();
       });
+    });
+
+    async function deleteAllRows() {
+      if (!canDeleteAll) return;
+      if (!confirm(t("confirmDeleteAll", cachedRows.length))) return;
+
+      deleteAllButtons.forEach((btn) => {
+        btn.disabled = true;
+        btn.dataset.busy = "true";
+        btn.textContent = t("deletingAll");
+      });
+
+      const { error } = await db
+        .from("scouting")
+        .delete()
+        .not("id", "is", null);
+
+      deleteAllButtons.forEach((btn) => {
+        btn.disabled = false;
+        delete btn.dataset.busy;
+        btn.textContent = t("deleteAll");
+      });
+
+      if (error) {
+        alert("Error deleting rows: " + error.message);
+      } else {
+        await loadRows();
+      }
+    }
+
+    deleteAllButtons.forEach((btn) => {
+      btn.addEventListener("click", deleteAllRows);
     });
 
     async function loadRows() {
@@ -1166,22 +1310,29 @@
       }).join("");
     }
 
-    // Seed 30 Random Teams for Testing
+    // Seed Variable Number of Random Teams for Testing
     function randInt(min, max) {
       return Math.floor(Math.random() * (max - min + 1)) + min;
     }
 
     async function seedRandomTeams() {
-      const seedButtons = document.querySelectorAll(".seed-trigger");
+      const targetCount = getSeedCount();
+      syncSeedControls(targetCount);
+
+      seedCountInputs.forEach((inp) => (inp.disabled = true));
       seedButtons.forEach((btn) => {
         btn.disabled = true;
-        btn.textContent = t("seedingTestBtn");
+        btn.textContent = t("seedingTestBtn", targetCount);
       });
 
       const existingTeams = new Set(cachedRows.map((r) => Number(r.team_number)));
       const newTeams = new Set();
-      while (newTeams.size < 30) {
-        const candidate = randInt(100, 9999);
+      let attempts = 0;
+      const maxAttempts = targetCount * 40;
+
+      while (newTeams.size < targetCount && attempts < maxAttempts) {
+        attempts++;
+        const candidate = randInt(1, 9999);
         if (!existingTeams.has(candidate)) {
           newTeams.add(candidate);
         }
@@ -1223,7 +1374,6 @@
           };
 
           if (archetype < 0.25) {
-            // Top-tier offensive powerhouse
             autoPoints = randInt(12, 22);
             teleopPoints = randInt(28, 46);
             humanPoints = teamHasHuman ? randInt(4, 12) : 0;
@@ -1231,7 +1381,6 @@
             if (Math.random() < 0.7) flags.good_driver = true;
             if (Math.random() < 0.1) flags.bad_accuracy = true;
           } else if (archetype < 0.55) {
-            // Solid mid-tier / defense specialist
             autoPoints = randInt(5, 14);
             teleopPoints = randInt(14, 28);
             humanPoints = teamHasHuman ? randInt(2, 8) : 0;
@@ -1240,7 +1389,6 @@
             if (Math.random() < 0.25) flags.slow_shooting = true;
             if (Math.random() < 0.2) flags.bad_accuracy = true;
           } else if (archetype < 0.8) {
-            // Developing bot with occasional slowdowns
             autoPoints = randInt(0, 8);
             teleopPoints = randInt(6, 18);
             humanPoints = teamHasHuman ? randInt(0, 6) : 0;
@@ -1249,7 +1397,6 @@
             if (Math.random() < 0.4) flags.slow_intake = true;
             if (Math.random() < 0.35) flags.bad_accuracy = true;
           } else {
-            // Unreliable / breakdown-prone bot
             autoPoints = randInt(0, 6);
             teleopPoints = randInt(0, 12);
             humanPoints = teamHasHuman ? randInt(0, 4) : 0;
@@ -1273,9 +1420,10 @@
 
       const { error } = await db.from("scouting").insert(rowsToInsert);
 
+      seedCountInputs.forEach((inp) => (inp.disabled = false));
       seedButtons.forEach((btn) => {
         btn.disabled = false;
-        btn.textContent = t("seedTestBtn");
+        btn.textContent = t("seedTestBtn", targetCount);
       });
 
       if (error) {
@@ -1285,7 +1433,7 @@
       }
     }
 
-    document.querySelectorAll(".seed-trigger").forEach((btn) => {
+    seedButtons.forEach((btn) => {
       btn.addEventListener("click", seedRandomTeams);
     });
 
@@ -1373,6 +1521,7 @@
       return {
         responsive: true,
         maintainAspectRatio: false,
+        animations: false,
         interaction: {
           mode: "index",
           intersect: false
